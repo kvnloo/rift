@@ -16,6 +16,7 @@ import ApplicationServices
 import Carbon.HIToolbox
 import Foundation
 import Network
+import WebKit
 
 let home = FileManager.default.homeDirectoryForCurrentUser
 let stateDir = home.appendingPathComponent(".local/state/jarvis-wm")
@@ -24,6 +25,10 @@ let tokenFile = stateDir.appendingPathComponent("input.token")
 let logFile = stateDir.appendingPathComponent("jarviscam.jsonl")
 let hubBase = ProcessInfo.processInfo.environment["CAMHUB"] ?? "http://127.0.0.1:18790"
 let trackerState = ProcessInfo.processInfo.environment["TRACKER_STATE"] ?? "http://127.0.0.1:18791/state"
+// The S25 panel is the bending game's own camera card (bending-test camera-panel.html, Kevin 12-01:
+// "make the desktop one look like the in-app one"). The native view below it is the fallback while
+// the game's dev server is down.
+let panelPage = ProcessInfo.processInfo.environment["JARVIS_PANEL_URL"] ?? "http://127.0.0.1:5180/camera-panel.html"
 
 func killEngaged() -> Bool { FileManager.default.fileExists(atPath: killFile.path) }
 
@@ -178,8 +183,58 @@ final class CamPanel: NSPanel {
     override var canBecomeMain: Bool { false }
 }
 
-func makePanel(name: String, mirror: Bool, defaultOrigin: NSPoint) -> (CamPanel, CamView, MJPEGStream) {
-    let rect = NSRect(origin: defaultOrigin, size: NSSize(width: 288, height: 216))
+/// Transparent layer over the web card so the panel still drags from anywhere on the video.
+final class DragLayer: NSView {
+    override var mouseDownCanMoveWindow: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { frame.contains(point) ? self : nil }
+    override func mouseDown(with event: NSEvent) { window?.performDrag(with: event) }
+}
+
+/// The game's camera card in a web view, over the native view (shown only while the page is down).
+final class WebCam: NSView, WKNavigationDelegate {
+    let native: CamView
+    let web: WKWebView
+    let url: URL
+    var live = false
+    var sentState = ""
+    init(native: CamView, url: URL) {
+        self.native = native; self.url = url
+        let cfg = WKWebViewConfiguration()
+        cfg.suppressesIncrementalRendering = true
+        web = WKWebView(frame: .zero, configuration: cfg)
+        super.init(frame: .zero)
+        web.setValue(false, forKey: "drawsBackground")
+        web.navigationDelegate = self
+        web.isHidden = true
+        for v in [native, web, DragLayer()] as [NSView] { v.autoresizingMask = [.width, .height]; addSubview(v) }
+        load()
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    override func layout() { super.layout(); subviews.forEach { $0.frame = bounds } }
+    func load() { web.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)) }
+    func show(_ up: Bool) {
+        live = up; web.isHidden = !up; native.isHidden = up; sentState = ""
+        logLine(["src": "panel", "name": native.name, "web": up, "url": url.absoluteString])
+    }
+    func retry(_ why: String) {
+        if live { show(false) }
+        logLine(["src": "panel", "name": native.name, "retry": why])
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.load() }
+    }
+    func webView(_ w: WKWebView, didFinish n: WKNavigation!) { show(true) }
+    func webView(_ w: WKWebView, didFail n: WKNavigation!, withError e: Error) { retry(e.localizedDescription) }
+    func webView(_ w: WKWebView, didFailProvisionalNavigation n: WKNavigation!, withError e: Error) { retry(e.localizedDescription) }
+    func webViewWebContentProcessDidTerminate(_ w: WKWebView) { retry("web content process ended") }
+    /// The border keeps showing the gesture state, as on the native panel.
+    func push(_ state: String) {
+        guard live, state != sentState else { return }
+        sentState = state
+        web.evaluateJavaScript("window.jarvisState && jarvisState('\(state)')", completionHandler: nil)
+    }
+}
+
+func makePanel(name: String, mirror: Bool, defaultOrigin: NSPoint, page: URL? = nil) -> (CamPanel, CamView, MJPEGStream) {
+    let rect = NSRect(origin: defaultOrigin, size: page == nil ? NSSize(width: 288, height: 216) : NSSize(width: 320, height: 180))
     let p = CamPanel(contentRect: rect, styleMask: [.borderless, .nonactivatingPanel, .resizable], backing: .buffered, defer: false)
     p.level = .statusBar                  // above normal + floating windows, incl. kiosk/full-screen Chrome
     p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
@@ -192,6 +247,15 @@ func makePanel(name: String, mirror: Bool, defaultOrigin: NSPoint) -> (CamPanel,
     let v = CamView(name: name, mirror: mirror)
     p.contentView = v
     p.setFrameAutosaveName("JarvisCam.\(name)")   // remembers drag/resize across restarts
+    if let page {
+        // The in-app card: 16:9 with rounded corners, so the window itself is clear and keeps 16:9.
+        p.isOpaque = false; p.backgroundColor = .clear
+        p.contentView = WebCam(native: v, url: page)
+        p.contentAspectRatio = NSSize(width: 16, height: 9)
+        var f = p.frame; let h = (f.width * 9 / 16).rounded()
+        f.origin.y += f.height - h; f.size.height = h
+        p.setFrame(f, display: false)
+    }
     p.orderFrontRegardless()
     let s = MJPEGStream(url: URL(string: "\(hubBase)/\(name)")!, view: v)
     return (p, v, s)
@@ -259,6 +323,11 @@ func snapshot() -> [String: Any] {
     let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "")
     var files: [String] = [], ps: [[String: Any]] = []
     for (name, p, v) in panels {
+        if let wc = p.contentView as? WebCam, wc.live {   // web card: captured by snapshotWeb()
+            ps.append(["name": name, "window_number": p.windowNumber, "frame": NSStringFromRect(p.frame), "level": p.level.rawValue,
+                       "visible": p.isVisible, "on_active_space": p.isOnActiveSpace, "web": wc.url.absoluteString])
+            continue
+        }
         if let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) {
             v.cacheDisplay(in: v.bounds, to: rep)
             let f = dir.appendingPathComponent("\(stamp)-\(name).png")
@@ -273,7 +342,33 @@ func snapshot() -> [String: Any] {
         ["owner": w[kCGWindowOwnerName as String] ?? "", "layer": w[kCGWindowLayer as String] ?? 0,
          "number": w[kCGWindowNumber as String] ?? 0, "bounds": w[kCGWindowBounds as String] ?? [:]]
     }
-    return ["files": files, "panels": ps, "window_stack_front_to_back": wins, "ts": ISO8601DateFormatter().string(from: Date())]
+    return ["files": files, "panels": ps, "window_stack_front_to_back": wins, "ts": ISO8601DateFormatter().string(from: Date()), "stamp": stamp]
+}
+
+/// Web cards render out of process, so they're captured with WKWebView's own snapshot (still no
+/// Screen Recording), plus the card's panelState() (live/dark/reconnecting, body tracked).
+func snapshotWeb(into out: [String: Any], done: @escaping ([String: Any]) -> Void) {
+    var out = out
+    let webs = panels.compactMap { (name, p, _) in (p.contentView as? WebCam).flatMap { $0.live ? (name, $0) : nil } }
+    let dir = stateDir.appendingPathComponent("snapshots"), stamp = out["stamp"] as? String ?? "x"
+    let group = DispatchGroup()
+    var files = out["files"] as? [String] ?? [], states: [String: Any] = [:]
+    for (name, wc) in webs {
+        group.enter(); group.enter()
+        wc.web.takeSnapshot(with: nil) { img, _ in
+            if let img, let tiff = img.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff),
+               let png = rep.representation(using: .png, properties: [:]) {
+                let f = dir.appendingPathComponent("\(stamp)-\(name)-web.png")
+                if (try? png.write(to: f)) != nil { files.append(f.path) }
+            }
+            group.leave()
+        }
+        wc.web.evaluateJavaScript("JSON.stringify(window.panelState ? panelState() : null)") { r, _ in
+            states[name] = (r as? String).flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) } ?? NSNull()
+            group.leave()
+        }
+    }
+    group.notify(queue: .main) { out["files"] = files; out["web_cards"] = states; done(out) }
 }
 
 func handleInput(_ o: [String: Any]) -> (Int, [String: Any]) {
@@ -347,7 +442,11 @@ final class Server {
         if method == "GET" && path == "/status" {
             code = 200; out = DispatchQueue.main.sync { statusDict() }
         } else if method == "GET" && path == "/snapshot" {
-            code = 200; out = DispatchQueue.main.sync { snapshot() }
+            let sem = DispatchSemaphore(value: 0)
+            var snap: [String: Any] = [:]
+            DispatchQueue.main.async { snapshotWeb(into: snapshot()) { snap = $0; sem.signal() } }
+            code = sem.wait(timeout: .now() + 5) == .success ? 200 : 504
+            out = code == 200 ? snap : ["ok": false, "why": "snapshot timed out"]
         } else if method == "POST" && path == "/input" {
             let o = (try? JSONSerialization.jsonObject(with: body) as? [String: Any]) ?? [:]
             if (o["token"] as? String) != token { code = 401; out = ["ok": false, "why": "bad token"] }
@@ -392,14 +491,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let token = (try? String(contentsOf: tokenFile, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let vf = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
         let a = makePanel(name: "s22", mirror: true, defaultOrigin: NSPoint(x: vf.maxX - 300, y: vf.maxY - 228))
-        let b = makePanel(name: "s25", mirror: false, defaultOrigin: NSPoint(x: vf.maxX - 300, y: vf.maxY - 456))
+        let b = makePanel(name: "s25", mirror: true, defaultOrigin: NSPoint(x: vf.maxX - 332, y: vf.maxY - 420),
+                          page: URL(string: "\(panelPage)?cam=s25"))
         keep = [a.0, a.1, a.2, b.0, b.1, b.2]
         panels = [("s22", a.0, a.1), ("s25", b.0, b.1)]
-        do { keep.append(try Server(port: 18792, token: token)) } catch { logLine(["src": "server", "error": "\(error)"]) }
+        let port = UInt16(ProcessInfo.processInfo.environment["JARVISCAM_PORT"] ?? "") ?? 18792
+        do { keep.append(try Server(port: port, token: token)) } catch { logLine(["src": "server", "error": "\(error)"]) }
         installKillHotkey()
         Timer.scheduledTimer(withTimeInterval: 1.0 / 15, repeats: true) { _ in
             HUD.shared.poll()
             a.1.needsDisplay = true; b.1.needsDisplay = true
+            let hud = HUD.shared
+            (b.0.contentView as? WebCam)?.push(killEngaged() ? "kill" : (hud.armed ? "armed" : "idle"))
             // re-assert pinning (some full-screen transitions demote panels)
             for p in [a.0, b.0] where !p.isVisible || p.level != .statusBar { p.level = .statusBar; p.orderFrontRegardless() }
         }

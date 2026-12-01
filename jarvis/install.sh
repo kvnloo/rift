@@ -38,6 +38,7 @@ plist() { # label, then program args
 
 # camhub owns the S22's single DroidCam slot via a private forward; the game keeps its URL via the alias.
 adb -s $s22 forward tcp:14757 tcp:4747
+# If a phone is mounted upside down, add --rotate s25:180 (camhub turns it upright for every reader).
 plist com.kvnloo.jarvis.camhub /usr/bin/python3 "$here/camhub.py" --port 18790 --alias 14747:s22
 adb -s $s22 forward --remove tcp:14747 2>/dev/null || true
 plist com.kvnloo.jarvis.cam "$HOME/Applications/JarvisCam.app/Contents/MacOS/JarvisCam"
