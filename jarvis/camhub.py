@@ -21,6 +21,8 @@ from __future__ import annotations
 import argparse
 import http.client
 import json
+import select
+import socket
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -133,6 +135,11 @@ class H(BaseHTTPRequestHandler):
             while True:
                 nseq, jpg = cam.wait(seq)
                 if nseq == seq or not jpg:
+                    # no frame for 5 s (phone offline): a closed client would never be noticed by a
+                    # write, so check the socket directly or the thread leaks
+                    r, _, _ = select.select([self.connection], [], [], 0)
+                    if r and not self.connection.recv(1, socket.MSG_PEEK):
+                        break
                     continue
                 seq = nseq
                 self.wfile.write(b"--" + BOUNDARY + b"\r\nContent-Type: image/jpeg\r\nContent-Length: "
