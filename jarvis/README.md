@@ -1,25 +1,60 @@
-# jarvis: semantic window control over rift
+# jarvis: gesture control of the whole Mac, plus pinned phone cameras
 
-Typed, voice and hand-gesture intents become **semantic rift commands** (`rift-cli execute ...`, Mach IPC). It never
-synthesizes mouse or keyboard input. The shape mirrors z0live's phone stack (`desktop/z0live_desktop/phone_control.py`):
-a deterministic tier-0 grammar over the live window list, then Jev's action chooser (hermes-jev `jevkit`) choosing only
-among windows rift listed. Both fail closed, and if neither is confident the owner is asked.
+Kevin's ask (t_82a65619, 2026-12-01): pin both camera views on screen at all times, and control the
+whole computer with gestures. Hand gestures seen by the S22 camera switch Chrome tabs, switch
+windows/apps, move the cursor, click and scroll. The S22 and S25 camera views stay pinned on top of
+every app and Space. Window control goes through rift (semantic IPC) when rift is running, with a
+no-permission app switch as the fallback. Kevin explicitly asked for click and scroll, which need
+synthetic input (CGEvent). That supersedes the earlier semantic-only rule from t_4f95b1a9; the
+arming, kill-switch and logging guardrails still apply.
 
-| Piece | File |
+| Piece | File | Runs as |
+|---|---|---|
+| Camera fan-out: one reader per DroidCam phone, many local clients (`:18790/s22`, `/s25`, `/status`); alias `:14747` keeps the bending game's URL | `camhub.py` | LaunchAgent `com.kvnloo.jarvis.camhub` |
+| Pinned camera panels (always on top, every Space, draggable, resizable, position remembered), gesture HUD, **kill hotkey Ctrl+Opt+Cmd+K**, input executor `:18792`, `/snapshot` self-capture | `JarvisCam/main.swift` → `~/Applications/JarvisCam.app` | LaunchAgent `com.kvnloo.jarvis.cam` |
+| Headless hand tracker (MediaPipe HandLandmarker, the same model as the game's HandSource; PoseLandmarker finds the wrists and zooms in when you're far away) → gestures | `tracker.py` (`:18791/state`, `/replay`) | LaunchAgent `com.kvnloo.jarvis.tracker` |
+| Gated dispatcher: ARM/KILL gates, rift then fallback, Chrome tabs by keystroke or CDP, every action logged | `actions.py` → `~/.local/state/jarvis-wm/actions.jsonl` | library |
+| rift semantic window pipeline (typed/voice/gesture; tier-0 grammar, then the Jev chooser, failing closed) | `jarvisctl.py` | CLI |
+| Loopback bridge for the browser classifier (rift verbs plus the OS verbs above) | `gesture_bridge.py`, `gestures/GestureClassifier.js` | manual |
+| Demo with receipts (CDP tab screenshots plus JarvisCam self-capture, no screencapture) | `tests/demo_receipt.py`, `tests/live_demo.py` | manual |
+| Older dry-run proofs | `tests/typed_demo.py`, `tests/gesture_replay.mjs`, `tests/gesture_bridge_demo.py` | manual |
+
+## Gestures (from where you sit; the camera faces you)
+
+| Gesture | Action |
 |---|---|
-| Pipeline, safety, latency log | `jarvisctl.py` |
-| Gesture classifier for the Avatar game's `HandSource` frames (pinch-drag, open-palm swipe, point) | `gestures/GestureClassifier.js` |
-| Loopback bridge, browser to pipeline (fixed gesture vocabulary) | `gesture_bridge.py` |
-| Proofs (dry-run) | `tests/typed_demo.py`, `tests/gesture_replay.mjs`, `tests/gesture_bridge_demo.py` |
+| Raise an open palm above your shoulders and hold it still for about 1 s | **ARM** for 20 s (each action re-arms; the panel border turns green) |
+| Make a fist and hold for about 1 s | **DISARM** |
+| Open-palm swipe left / right | next / previous Chrome tab |
+| Pinch, drag right / left, release | next / previous window (rift `window focus right/left`; fallback: next/previous app) |
+| Quick pinch and release in place | click at the cursor |
+| Point with the index finger | the cursor follows the fingertip (relative, like a trackpad) |
+| Index and middle finger (a V) moving up / down | scroll |
 
-Safety (poteto, card t_4f95b1a9):
-- Dry-run is the default. Live needs `--live` **and** `jarvisctl.py --arm SECONDS`.
-- `jarvisctl.py --kill` is the global kill switch: the `KILL` file blocks everything until `--unkill`.
-- Gestures can only emit `focus <dir>` / `move window <dir>`.
-- When tracking is lost mid-pinch, the grab is cancelled.
-- Everything is logged with per-stage latency to `~/.local/state/jarvis-wm/actions.jsonl`.
+Distances are measured in hand sizes, so the same motion works up close and from the couch.
+A pose must hold for 3 frames before it counts (debounce).
 
-Running rift live needs macOS Accessibility for the rift binary. Grant it yourself in System Settings: Privacy &
-Security > Accessibility. Nothing here requests or grants it.
+## Safety
+
+- Nothing acts unless armed, and arming needs the raised, still open palm.
+- **Global kill switch:** Ctrl+Opt+Cmd+K toggles it, or use `jarvisctl.py --kill` / `--unkill`. Both use
+  `~/.local/state/jarvis-wm/KILL`. While that file exists, arming is refused and the executor rejects every op.
+- Losing the hand cancels any pinch in progress.
+- The executor binds 127.0.0.1 and requires the token in `~/.local/state/jarvis-wm/input.token` (0600).
+
+## Permissions (only Kevin can grant them)
+
+System Settings → Privacy & Security → **Accessibility**:
+- `/Users/kvn/Applications/JarvisCam.app` for cursor, click, scroll and the Ctrl+Tab keystroke in any Chrome.
+  Without it, tab switching still works in any Chrome started with `--remote-debugging-port` 9222 or 9333,
+  and window/app switching works with no permission.
+- `/Users/kvn/workspace/sandbox/repos/rift/bin-local/rift` for rift window focus and move.
+
+JarvisCam is ad-hoc signed. After a rebuild (`JarvisCam/build.sh`), toggle it off and on once in that pane.
+
+## Install / undo
+
+    jarvis/JarvisCam/build.sh && jarvis/install.sh
+    jarvis/uninstall.sh     # removes the agents and gives the S22 back to the game (adb forward tcp:14747)
 
 Possible later input: Muse EEG (focus/attention) as an arming or mode signal. Not built.

@@ -12,17 +12,26 @@ import argparse
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+import actions
 import jarvisctl
 
 ALLOWED = {"focus left", "focus right", "focus up", "focus down",
            "move window left", "move window right", "move window up", "move window down"}
 
 
+# OS-wide vocabulary (tabs, app/window switch, scroll, click) shared with the headless tracker
+# (tracker.py) via actions.dispatch: same ARM/KILL gates, same actions.jsonl log.
+OS_VERBS = {"tab next", "tab prev", "window next", "window prev", "click"}
+
+
 def handle(payload: dict, live: bool) -> dict:
     cmd = str(payload.get("command", "")).strip().lower()
+    gesture = str(payload.get("gesture", "?"))
+    if cmd in OS_VERBS or (cmd.startswith("scroll ") and len(cmd.split()) in (2, 3)):
+        return actions.dispatch(cmd, gesture=gesture, source="gesture_bridge", live=live)
     if cmd not in ALLOWED:   # gestures may only emit this fixed semantic vocabulary
         return {"result": "rejected", "why": f"command {cmd!r} not in gesture vocabulary"}
-    rec = jarvisctl.run(cmd, live=live, source=f"gesture:{payload.get('gesture', '?')}")
+    rec = jarvisctl.run(cmd, live=live, source=f"gesture:{gesture}")
     return rec
 
 
