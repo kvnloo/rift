@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Started by launchd, so jarvis-input is its OWN TCC-responsible process: the Accessibility
+     grant goes to this binary, not to whatever terminal or agent started it. -->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.kvn.jarvis-input</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/Users/kvn/workspace/sandbox/repos/rift/bin-local/jarvis-input</string>
+        <string>serve</string>
+        <string>--socket</string>
+        <string>/Users/kvn/.local/state/jarvis-wm/input.sock</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>ThrottleInterval</key>
+    <integer>10</integer>
+    <key>ProcessType</key>
+    <string>Interactive</string>
+    <key>StandardErrorPath</key>
+    <string>/Users/kvn/.local/state/jarvis-wm/input.err</string>
+</dict>
+</plist>
