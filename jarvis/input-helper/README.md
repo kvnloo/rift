@@ -32,8 +32,8 @@ timestamp). `JARVIS_WM_STATE` defaults to `~/.local/state/jarvis-wm`.
 
 TCC charges Accessibility to the *responsible* process. A helper started from a terminal or an
 agent inherits that parent's grant, or lack of one. Started by launchd
-(`com.kvn.jarvis-input.plist`), the helper is responsible for itself, so the grant is for exactly
-`/Users/kvn/workspace/sandbox/repos/rift/bin-local/jarvis-input` (identifier `com.kvn.jarvis-input`).
+(`com.kvn.jarvis-input.plist.template`, rendered by `install.sh`), the helper is responsible for itself, so the grant is for exactly
+the path in `JARVIS_INPUT_BIN` (default `~/.local/share/jarvis-wm/bin/jarvis-input`; set it in `.env.local`; identifier `com.kvn.jarvis-input`).
 
 ## Build, test, install
 
@@ -59,7 +59,7 @@ codesign -dv -r- OUT    # ... designated => identifier "com.kvn.jarvis-input"
 ```
 
 A rebuilt binary at the same path keeps the grant. Trade-off: no signer is bound, so any binary
-signed with that identifier at that path would match. The path is user-writable only by kvn. For
+signed with that identifier at that path would match. The path is user-writable only by you. For
 signer binding, use a cert (e.g. a self-signed "Code Signing" cert in the login keychain:
 `codesign -s "jarvis-local" -i com.kvn.jarvis-input -f`), which makes the requirement
 identifier + certificate.
