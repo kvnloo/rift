@@ -131,6 +131,13 @@ func parseCombo(_ combo: String) throws -> Command {
         flags.insert(f)
     }
     guard let code = keyCodes[keyName] else { throw BadRequest(detail: "unknown key '\(keyName)' in '\(combo)'") }
+    // Never quit apps or close windows: Cmd+Q / Cmd+W (with any other modifiers) and Cmd+Opt+Esc
+    // (Force Quit). Kevin's game window (Bending Game Chrome, CDP 9333) must stay up; gestures switch
+    // tabs and windows, they don't close them.
+    if flags.contains(.maskCommand) && (keyName == "q" || keyName == "w" ||
+        ((keyName == "escape" || keyName == "esc") && flags.contains(.maskAlternate))) {
+        throw BadRequest(detail: "refused: '\(combo)' quits an app or closes a window")
+    }
     return .key(code: code, flags: flags, combo: raw)
 }
 

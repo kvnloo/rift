@@ -22,7 +22,7 @@ The server rejects peers with a different uid. CLI exit codes: 0 ok, 2 bad reque
 Gates on every request, in order:
 1. **KILL**: while `$JARVIS_WM_STATE/KILL` exists (the same file `jarvisctl --kill` writes),
    everything is refused, including dry runs.
-2. **parse**: unknown commands, modifiers, keys or bad numbers are rejected.
+2. **parse**: unknown commands, modifiers, keys or bad numbers are rejected, and so are Cmd+Q, Cmd+W (with any modifiers) and Cmd+Opt+Esc: gestures never quit apps or close windows.
 3. **trust**: nothing is posted unless `AXIsProcessTrusted()` is true. It never prompts.
 
 Every request and its outcome is appended to `$JARVIS_WM_STATE/input.log` (JSON lines, ISO
