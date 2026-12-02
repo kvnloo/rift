@@ -11,6 +11,7 @@ arming, kill-switch and logging guardrails still apply.
 | Piece | File | Runs as |
 |---|---|---|
 | Camera fan-out: one reader per DroidCam phone, many local clients (`:18790/s22`, `/s25`, `/status`); alias `:14747` keeps the bending game's URL | `camhub.py` | LaunchAgent `com.kvnloo.jarvis.camhub` |
+| Phone-lane recovery: serial-verified transport (S25 port rediscovered via DNS-SD), owned FocusSafe display, DroidCam via `am start --display N`, the lane's own forward; fails closed, never touches display 0 (`camlanes.py status` / `recover`) | `camlanes.py` | run on demand (no timer) |
 | Pinned camera panels (always on top, every Space, draggable, resizable, position remembered), gesture HUD, **kill hotkey Ctrl+Opt+Cmd+K**, input executor `:18792`, `/snapshot` self-capture | `JarvisCam/main.swift` → `~/Applications/JarvisCam.app` | LaunchAgent `com.kvnloo.jarvis.cam` |
 | Headless hand tracker (MediaPipe HandLandmarker, the same model as the game's HandSource; PoseLandmarker finds the wrists and zooms in when you're far away) → gestures | `tracker.py` (`:18791/state`, `/replay`) | LaunchAgent `com.kvnloo.jarvis.tracker` |
 | Gated dispatcher: ARM/KILL gates, rift then fallback, Chrome tabs by keystroke or CDP, every action logged | `actions.py` → `~/.local/state/jarvis-wm/actions.jsonl` | library |
