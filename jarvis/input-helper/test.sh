@@ -96,7 +96,7 @@ touch "$state/KILL"
 kr="$(printf '{"cmd":"ping"}\n' | nc -U -w 2 "$sock")"
 [[ "$kr" == *'"error":"killed"'* ]] && ok "sock KILL refuses" || bad "sock KILL" "$kr"
 rm -f "$state/KILL"
-kill "$spid" 2>/dev/null; wait "$spid" 2>/dev/null
+pkill -P "$spid" 2>/dev/null; kill "$spid" 2>/dev/null; wait "$spid" 2>/dev/null   # disclaim forks the server: stop both
 
 # 6. log: every request logged with a timestamp
 # 20 CLI + 1 serve_start + 9 socket + 1 socket KILL = 31; untrusted adds 2 CLI + 1 socket.
