@@ -38,6 +38,9 @@ expect "dry key ctrl+tab"       0 '"keycode":48'           J --dry-run key ctrl+
 expect "dry key cmd+shift+]"    0 '"keycode":30'           J --dry-run key 'cmd+shift+]'
 expect "bad modifier"           2 'unknown modifier'       J --dry-run key hyper+a
 expect "bad key"                2 'unknown key'            J --dry-run key ctrl+nope
+expect "refuse cmd+q"           2 'refused'                J --dry-run key cmd+q
+expect "refuse cmd+shift+w"     2 'refused'                J --dry-run key cmd+shift+w
+expect "refuse cmd+opt+esc"     2 'refused'                J --dry-run key cmd+opt+escape
 expect "click one coord"        2 'usage: click'           J --dry-run click 10
 expect "scroll huge"            2 'integer in -1000'       J --dry-run scroll 5000
 expect "unknown command"        2 'unknown command'        J --dry-run launch
@@ -96,8 +99,8 @@ rm -f "$state/KILL"
 kill "$spid" 2>/dev/null; wait "$spid" 2>/dev/null
 
 # 6. log: every request logged with a timestamp
-# 17 CLI + 1 serve_start + 9 socket + 1 socket KILL = 28; untrusted adds 2 CLI + 1 socket.
-want=$((28 + (1 - trusted) * 3))
+# 20 CLI + 1 serve_start + 9 socket + 1 socket KILL = 31; untrusted adds 2 CLI + 1 socket.
+want=$((31 + (1 - trusted) * 3))
 nlog=$(grep -c '"ts":"20' "$state/input.log")
 [[ $nlog -eq $want ]] && ok "input.log has $nlog timestamped records" || bad "log" "only $nlog records"
 grep -q '"error":"killed"' "$state/input.log" && ok "log records KILL refusals" || bad "log kill" "missing"
