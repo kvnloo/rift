@@ -14,4 +14,4 @@ launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/com.kvn.jarvis-input.p
 sleep 1
 launchctl print "gui/$(id -u)/com.kvn.jarvis-input" | grep -E 'state|pid|last exit'
 shasum -a 256 "$bin"
-codesign -dv "$bin" 2>&1
+codesign -dv -r- "$bin" 2>&1

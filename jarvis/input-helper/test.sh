@@ -8,7 +8,7 @@ set -uo pipefail
 bin="${1:?usage: test.sh <jarvis-input binary> [disclaim helper]}"
 wrap=()
 [[ -n "${2:-}" ]] && wrap=("$2")
-J() { "${wrap[@]}" "$bin" "$@"; }
+J() { if [[ ${#wrap[@]} -gt 0 ]]; then "${wrap[@]}" "$bin" "$@"; else "$bin" "$@"; fi; }  # bash 3.2: empty array + set -u
 state="$(mktemp -d "${TMPDIR:-/tmp}/jarvis-input-test.XXXXXX")"
 export JARVIS_WM_STATE="$state"
 fail=0
@@ -92,6 +92,39 @@ line() { printf '%s\n' "$replies" | sed -n "${1}p"; }
 [[ "$(line 8)" == *'unknown modifier'* ]] && ok "sock bad modifier" || bad "sock bad modifier" "$(line 8)"
 [[ "$(line 9)" == *"unknown cmd"* ]] && ok "sock unknown cmd" || bad "sock unknown cmd" "$(line 9)"
 if [[ $trusted -eq 0 ]]; then [[ "$(line 10)" == *'not_trusted'* ]] && ok "sock not_trusted" || bad "sock not_trusted" "$(line 10)"; fi
+
+# 5b. JSON 0/1 are numbers, true/false are not; dry_run must be a real boolean.
+# All numeric cases are dry_run:true. Malformed dry_run cases are sent only while untrusted,
+# so even a regression that ignored dry_run could not post a real event.
+reqs2='{"cmd":"scroll","dy":1,"dry_run":true}
+{"cmd":"scroll","dy":0,"dx":1,"dry_run":true}
+{"cmd":"move","x":1,"y":0,"dry_run":true}
+{"cmd":"click","x":0,"y":1,"dry_run":true}
+{"cmd":"scroll","dy":true,"dry_run":true}
+{"cmd":"move","x":false,"y":1,"dry_run":true}'
+if [[ $trusted -eq 0 ]]; then reqs2="$reqs2"$'\n''{"cmd":"move","x":5,"y":5,"dry_run":"yes"}
+{"cmd":"move","x":5,"y":5,"dry_run":1}
+{"cmd":"move","x":5,"y":5,"dry_run":0}
+{"cmd":"move","x":5,"y":5,"dry_run":null}
+{"cmd":"scroll","dy":1,"dry_run":false}'; fi
+replies2="$(printf '%s\n' "$reqs2" | nc -U -w 2 "$sock")"
+echo "--- socket replies (numbers / dry_run)"; echo "$replies2"; echo "---"
+n_req2=$(printf '%s\n' "$reqs2" | wc -l | tr -d ' ')
+n_rep2=$(printf '%s\n' "$replies2" | grep -c .)
+[[ $n_req2 -eq $n_rep2 ]] && ok "numeric/dry_run: one reply per line ($n_rep2)" || bad "reply count 2" "$n_req2 req vs $n_rep2 rep"
+l2() { printf '%s\n' "$replies2" | sed -n "${1}p"; }
+[[ "$(l2 1)" == *'"ok":true'*'"dy":1'* || "$(l2 1)" == *'"dy":1'*'"ok":true'* ]] && ok "sock dy=1 is a number" || bad "sock dy=1" "$(l2 1)"
+[[ "$(l2 2)" == *'"dx":1'* && "$(l2 2)" == *'"dy":0'* && "$(l2 2)" == *'"ok":true'* ]] && ok "sock dy=0 dx=1 are numbers" || bad "sock dy=0 dx=1" "$(l2 2)"
+[[ "$(l2 3)" == *'"cmd":"move"'* && "$(l2 3)" == *'"ok":true'* ]] && ok "sock move x=1 y=0" || bad "sock move 1 0" "$(l2 3)"
+[[ "$(l2 4)" == *'"cmd":"click"'* && "$(l2 4)" == *'"ok":true'* ]] && ok "sock click x=0 y=1" || bad "sock click 0 1" "$(l2 4)"
+[[ "$(l2 5)" == *"'dy' must be a number"* ]] && ok "sock dy=true rejected" || bad "sock dy=true" "$(l2 5)"
+[[ "$(l2 6)" == *"'x' must be a number"* ]] && ok "sock x=false rejected" || bad "sock x=false" "$(l2 6)"
+if [[ $trusted -eq 0 ]]; then
+  for i in 7 8 9 10; do
+    [[ "$(l2 $i)" == *'"error":"bad_request"'* && "$(l2 $i)" == *"'dry_run' must be true or false"* ]] && ok "sock malformed dry_run #$i rejected" || bad "sock malformed dry_run #$i" "$(l2 $i)"
+  done
+  [[ "$(l2 11)" == *'not_trusted'* ]] && ok "sock dry_run=false reaches trust gate" || bad "sock dry_run=false" "$(l2 11)"
+fi
 touch "$state/KILL"
 kr="$(printf '{"cmd":"ping"}\n' | nc -U -w 2 "$sock")"
 [[ "$kr" == *'"error":"killed"'* ]] && ok "sock KILL refuses" || bad "sock KILL" "$kr"
@@ -99,8 +132,9 @@ rm -f "$state/KILL"
 pkill -P "$spid" 2>/dev/null; kill "$spid" 2>/dev/null; wait "$spid" 2>/dev/null   # disclaim forks the server: stop both
 
 # 6. log: every request logged with a timestamp
-# 20 CLI + 1 serve_start + 9 socket + 1 socket KILL = 31; untrusted adds 2 CLI + 1 socket.
-want=$((31 + (1 - trusted) * 3))
+# 20 CLI + 1 serve_start + 9 socket + 6 numeric socket + 1 socket KILL = 37;
+# untrusted adds 2 CLI + 1 socket + 5 dry_run socket.
+want=$((37 + (1 - trusted) * 8))
 nlog=$(grep -c '"ts":"20' "$state/input.log")
 [[ $nlog -eq $want ]] && ok "input.log has $nlog timestamped records" || bad "log" "only $nlog records"
 grep -q '"error":"killed"' "$state/input.log" && ok "log records KILL refusals" || bad "log kill" "missing"

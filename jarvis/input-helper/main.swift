@@ -141,9 +141,24 @@ func parseCombo(_ combo: String) throws -> Command {
     return .key(code: code, flags: flags, combo: raw)
 }
 
+/// JSON booleans and numbers both bridge to NSNumber, and `any is Bool` is true for NSNumber 0/1,
+/// so tell them apart by CoreFoundation type: CFBoolean is a boolean, everything else a number.
+func isJSONBool(_ any: Any?) -> Bool {
+    guard let n = any as? NSNumber else { return false }
+    return CFGetTypeID(n) == CFBooleanGetTypeID()
+}
+
 func num(_ any: Any?, _ field: String) throws -> Double {
-    if let n = any as? NSNumber, !(any is Bool) { return n.doubleValue }
+    if let n = any as? NSNumber, !isJSONBool(n) { return n.doubleValue }
     throw BadRequest(detail: "'\(field)' must be a number")
+}
+
+/// "dry_run" absent -> false. Present -> must be a real JSON boolean; anything else ("yes", 1, null)
+/// is a bad request, never a silent fallback to a real post.
+func dryRunFlag(_ obj: [String: Any]?) -> Result<Bool, BadRequest> {
+    guard let obj = obj, let v = obj["dry_run"] else { return .success(false) }
+    if let n = v as? NSNumber, isJSONBool(n) { return .success(n.boolValue) }
+    return .failure(BadRequest(detail: "'dry_run' must be true or false"))
 }
 
 func parseJSON(_ obj: [String: Any]) throws -> Command {
@@ -353,9 +368,12 @@ func serveClient(_ c: Int32) {
             let line = String(decoding: lineData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
             if line.isEmpty { continue }
             let obj = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any]
-            let dry = (obj?["dry_run"] as? Bool) ?? false
+            let dryFlag = dryRunFlag(obj)
+            // An invalid dry_run is treated as dry (fail safe) and the parse step rejects it.
+            let dry: Bool = { if case .success(let b) = dryFlag { return b }; return true }()
             let reply = handle(parse: {
                 guard let obj = obj else { throw BadRequest(detail: "not a JSON object") }
+                if case .failure(let e) = dryFlag { throw e }
                 return try parseJSON(obj)
             }, dryRun: dry, via: "socket", raw: line)
             if !writeLine(c, jsonLine(reply)) { return }

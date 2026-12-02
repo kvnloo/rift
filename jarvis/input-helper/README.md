@@ -47,8 +47,23 @@ bash jarvis/input-helper/install.sh              # Studio only: bin-local + Laun
 `disclaim` runs each call as its own TCC-responsible process (the same mechanism Terminal uses),
 so the tests see the untrusted state even when the calling terminal has Accessibility.
 
-An ad-hoc signature's designated requirement is its cdhash, so **every rebuild drops the
-Accessibility grant** and it must be re-added. To keep a grant across rebuilds, sign with a
-stable certificate (for example a self-signed "Code Signing" cert in the login keychain:
-`codesign -s "jarvis-local" -i com.kvn.jarvis-input -f`). The designated requirement then
-becomes identifier + certificate, which survives rebuilds.
+## Signing and the Accessibility grant
+
+A plain ad-hoc signature's designated requirement is its cdhash, which changes on every rebuild
+and silently drops the Accessibility grant. `build.sh` therefore signs ad-hoc with an explicit
+identifier-only requirement:
+
+```
+codesign -s - -i com.kvn.jarvis-input -r='designated => identifier "com.kvn.jarvis-input"' -f OUT
+codesign -dv -r- OUT    # ... designated => identifier "com.kvn.jarvis-input"
+```
+
+A rebuilt binary at the same path keeps the grant. Trade-off: no signer is bound, so any binary
+signed with that identifier at that path would match. The path is user-writable only by kvn. For
+signer binding, use a cert (e.g. a self-signed "Code Signing" cert in the login keychain:
+`codesign -s "jarvis-local" -i com.kvn.jarvis-input -f`), which makes the requirement
+identifier + certificate.
+
+Socket JSON is strict: numeric fields accept JSON numbers (including 0 and 1) and reject
+`true`/`false`; `dry_run`, when present, must be a JSON boolean (`"yes"`, `1`, `null` are
+`bad_request`, never a real post).
