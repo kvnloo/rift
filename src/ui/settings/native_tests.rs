@@ -2485,7 +2485,7 @@ pub fn render(
             .or_default()
             .max_column_width_ratio = Some(0.9);
     }
-    snapshot.settings.ui.menu_bar.layout_folder = "/Users/atticus/.config/rift/layouts".into();
+    snapshot.settings.ui.menu_bar.layout_folder = "/Users/user/.config/rift/layouts".into();
     snapshot.settings.run_on_start = vec!["sketchybar --reload".into()];
     snapshot
         .virtual_workspaces
