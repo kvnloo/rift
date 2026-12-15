@@ -9,8 +9,9 @@ Gestures (user's point of view; the camera faces the user, so user-right = image
   DISARM   fist held 0.7 s                        -> disarmed
   KILL     ~/.local/state/jarvis-wm/KILL (Ctrl+Opt+Cmd+K in JarvisCam, or jarvisctl --kill) blocks all
   armed:
+    pinch, drag left / right / up / down, release -> window move <dir> (rift `layout move-node`)
+    three-finger swipe left / right               -> window next / window prev (rift focus, else app switch)
     open-palm swipe left / right                  -> tab next / tab prev
-    pinch, drag right / left, release             -> window next / window prev (rift, else app switch)
     quick pinch + release in place                -> click (at the cursor)
     point (index only)                            -> cursor follows the fingertip (freezes while pinching)
     vee (index+middle) moving up / down           -> scroll
@@ -58,6 +59,8 @@ def pose_of(p) -> tuple[str, dict]:
         return "point", ext
     if ext["index"] and ext["middle"] and not ext["ring"] and not ext["pinky"]:
         return "vee", ext
+    if ext["index"] and ext["middle"] and ext["ring"] and not ext["pinky"]:
+        return "three", ext
     return "other", ext
 
 
@@ -69,6 +72,7 @@ class Classifier:
         self.pose_since = 0.0
         self.pose_anchor = None
         self.trail: list[tuple[float, float]] = []
+        self.three_trail: list[tuple[float, float]] = []
         self.pinch = None
         self.last_fire = 0.0
         self.cursor = None
@@ -90,6 +94,7 @@ class Classifier:
             return None
         self.last_fire = at
         self.trail = []
+        self.three_trail = []
         rec = actions.dispatch(command, gesture=gesture, source=source, live=self.live, t_frame=t_frame)
         self.last_action = f"{time.strftime('%H:%M:%S')} {gesture} -> {command}: {rec.get('result')}"
         return rec
@@ -97,7 +102,7 @@ class Classifier:
     def push(self, hands: list, at: float, source: str = "camera", t_frame: float | None = None):
         t_frame = t_frame or time.time()
         if not hands:
-            self.pinch = None; self.trail = []; self.pose = ""; self.scroll_y = None
+            self.pinch = None; self.trail = []; self.three_trail = []; self.pose = ""; self.scroll_y = None
             self.raw_last, self.raw_n = "", 0
             return None
         # largest hand
@@ -137,10 +142,10 @@ class Classifier:
             actions.log({"src": source, "gesture": "fist_hold", "command": "disarm", "result": "disarmed"})
             return "disarm"
         if not is_armed:
-            self.pinch = None; self.trail = []
+            self.pinch = None; self.trail = []; self.three_trail = []
             return None
 
-        # pinch: drag -> window switch, tap -> click
+        # pinch: drag -> move window in rift (4-way), tap -> click
         if pose == "pinch":
             if not self.pinch:
                 self.pinch = {"x": self.ux(p[TIP["index"]][0]), "y": p[TIP["index"]][1], "at": at}
@@ -149,11 +154,26 @@ class Classifier:
             pz, self.pinch = self.pinch, None
             dx, dy = self.ux(p[TIP["index"]][0]) - pz["x"], p[TIP["index"]][1] - pz["y"]
             dur = at - pz["at"]
-            if abs(dx) > 1.3 * u and abs(dx) > abs(dy):
-                return self.fire(at, f"pinch_drag_{'right' if dx > 0 else 'left'}", f"window {'next' if dx > 0 else 'prev'}", source, t_frame)
+            if max(abs(dx), abs(dy)) > 1.3 * u:
+                if abs(dx) >= abs(dy):
+                    direction = "right" if dx > 0 else "left"
+                else:
+                    direction = "down" if dy > 0 else "up"
+                return self.fire(at, f"pinch_drag_{direction}", f"window move {direction}", source, t_frame)
             if max(abs(dx), abs(dy)) < 0.4 * u and 0.05 < dur < 0.6:
                 return self.fire(at, "pinch_tap", "click", source, t_frame, cooldown=0.35)
             return None
+
+        # three-finger swipe: user swipes left -> next window/app, right -> previous window/app
+        if pose == "three":
+            self.three_trail.append((at, self.ux(p[WRIST][0])))
+            self.three_trail = [s for s in self.three_trail if at - s[0] <= 0.45]
+            if len(self.three_trail) >= 3:
+                dx = self.three_trail[-1][1] - self.three_trail[0][1]
+                if abs(dx) > 1.8 * u:
+                    return self.fire(at, f"three_swipe_{'left' if dx < 0 else 'right'}", "window next" if dx < 0 else "window prev", source, t_frame)
+        else:
+            self.three_trail = []
 
         # open-palm swipe: user swipes left -> next tab, right -> previous tab
         if pose == "open":

@@ -4,6 +4,9 @@
 Vocabulary (the only things a gesture can do):
   tab next | tab prev                 Chrome tab switch: keystroke Ctrl(+Shift)+Tab when JarvisCam has
                                       Accessibility, else Chrome DevTools (CDP) on JARVIS_CDP_PORTS.
+  window move <left|right|up|down>    rift `layout move-node <dir>` (via jarvisctl); also accepts
+  move window <left|right|up|down>    `move window <dir>`. Fails closed if rift is unavailable.
+  window focus <left|right|up|down>   rift `window focus <dir>` (via jarvisctl).
   window next | window prev           rift `window focus right/left` (via jarvisctl) when rift is up,
                                       else JarvisCam activates the next/previous app (no permission).
   focus <app>                         JarvisCam activates the named app.
@@ -35,8 +38,19 @@ LOG = STATE / "actions.jsonl"
 EXEC_PORT = int(os.environ.get("JARVISCAM_PORT", "18792"))
 CDP_PORTS = [int(p) for p in os.environ.get("JARVIS_CDP_PORTS", "9333,9222").split(",") if p.strip()]
 ARM_SECONDS = 20
+_RIFT_RETRY_S = 5.0
 _last_move_fail_log = 0.0
 _rift_down_until = 0.0
+
+
+def _rift_try(text: str, gesture: str) -> dict:
+    global _rift_down_until
+    if time.time() < _rift_down_until:     # rift known down: avoid paying IPC timeout every gesture
+        return {"result": f"skipped (rift down, rechecked every {int(_RIFT_RETRY_S)} s)"}
+    rift_rec = jarvisctl.run(text, live=True, source=f"gesture:{gesture}")
+    if rift_rec.get("result") != "ok":
+        _rift_down_until = time.time() + _RIFT_RETRY_S
+    return rift_rec
 
 
 def now_iso() -> str:
@@ -210,15 +224,27 @@ def dispatch(command: str, gesture: str = "?", source: str = "gesture", live: bo
             rec.update(route="keystroke ctrl+tab", ok=code == 200, detail=r)
         else:
             rec.update(cdp_tab_step(step))
+    elif (
+        (parts[:2] == ["window", "move"] or parts[:2] == ["move", "window"])
+        and len(parts) == 3
+        and parts[2] in jarvisctl.DIRS
+    ):
+        d = parts[2]
+        rift_rec = _rift_try(f"move window {d}", gesture)
+        if rift_rec.get("result") == "ok":
+            rec.update(route="rift layout move-node", ok=True, rift=rift_rec.get("plan"))
+        else:
+            rec.update(route="rift layout move-node", ok=False, rift_unavailable=rift_rec.get("result"))
+    elif parts[:2] == ["window", "focus"] and len(parts) == 3 and parts[2] in jarvisctl.DIRS:
+        d = parts[2]
+        rift_rec = _rift_try(f"focus {d}", gesture)
+        if rift_rec.get("result") == "ok":
+            rec.update(route="rift window focus", ok=True, rift=rift_rec.get("plan"))
+        else:
+            rec.update(route="rift window focus", ok=False, rift_unavailable=rift_rec.get("result"))
     elif parts[:1] == ["window"] and len(parts) == 2 and parts[1] in ("next", "prev"):
         d = "right" if parts[1] == "next" else "left"
-        global _rift_down_until
-        if time.time() < _rift_down_until:     # rift known down: don't pay its 2 s of timeouts again
-            rift_rec = {"result": "skipped (rift down, rechecked every 30 s)"}
-        else:
-            rift_rec = jarvisctl.run(f"focus {d}", live=True, source=f"gesture:{gesture}")
-            if rift_rec.get("result") != "ok":
-                _rift_down_until = time.time() + 30
+        rift_rec = _rift_try(f"focus {d}", gesture)
         if rift_rec.get("result") == "ok":
             rec.update(route="rift window focus", ok=True, rift=rift_rec.get("plan"))
         else:
