@@ -85,6 +85,7 @@ class Classifier:
         self.body = None             # pose landmarks (normalized), set by the tracker per frame
         self.finger = None
         self.last_cursor = None
+        self.arm_progress = 0.0      # 0..1 while holding raised open palm to arm
 
     def ux(self, x: float) -> float:
         return 1 - x if self.mirror else x
@@ -104,6 +105,7 @@ class Classifier:
         if not hands:
             self.pinch = None; self.trail = []; self.three_trail = []; self.pose = ""; self.scroll_y = None
             self.raw_last, self.raw_n = "", 0
+            self.arm_progress = 0.0
             return None
         # largest hand
         p = max(hands, key=lambda h: d(h[WRIST], h[MIDDLE_MCP]))
@@ -129,9 +131,14 @@ class Classifier:
         raised = True
         if self.body:
             raised = p[WRIST][1] < min(self.body[11][1], self.body[12][1])
+        if pose == "open" and still and raised and not is_armed and held >= 0:
+            self.arm_progress = min(1.0, max(0.0, held / 0.8))
+        else:
+            self.arm_progress = 0.0
         if pose == "open" and still and raised and held >= 0.8 and not is_armed:
             actions.arm()
             self.pose_since = at + 10   # don't re-trigger until the pose changes
+            self.arm_progress = 0.0
             self.last_action = f"{time.strftime('%H:%M:%S')} ARMED"
             actions.log({"src": source, "gesture": "open_hold", "command": "arm", "result": "armed" if actions.armed()[0] else "blocked (kill)"})
             return "arm"
@@ -383,7 +390,12 @@ class H(BaseHTTPRequestHandler):
             return self._send(404, {})
         ok, why = actions.armed()
         with TRK.lock:
+            pz = TRK.cls.pinch
             self._send(200, {"armed": ok, "state": why, "armed_left": round(actions.arm_left(), 1),
+                             "arm_progress": round(TRK.cls.arm_progress, 3),
+                             "pinch_origin": [round(pz["x"], 4), round(pz["y"], 4)] if pz else None,
+                             "hand_size": round(TRK.cls.size or 0.08, 4),
+                             "mirror": TRK.cls.mirror,
                              "kill": actions.jarvisctl.KILL.exists(), "pose": TRK.cls.pose, "fps": round(TRK.fps, 1),
                              "camera": TRK.cam_state, "frames": TRK.frames, "hands": [[[round(v, 4) for v in pt[:2]] for pt in h] for h in TRK.hands],
                              "last_action": TRK.cls.last_action, "live": TRK.live, "via": TRK.via,
