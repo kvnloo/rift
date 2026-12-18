@@ -32,7 +32,23 @@ STATE = Path(os.environ.get("JARVIS_WM_STATE", Path.home() / ".local/state/jarvi
 ARM = STATE / "armed"            # contains an expiry epoch
 KILL = STATE / "KILL"            # presence blocks every action
 LOG = STATE / "actions.jsonl"
-RIFT_CLI = os.environ.get("RIFT_CLI") or shutil.which("rift-cli") or ""
+def _find_rift_cli() -> str:
+    env = os.environ.get("RIFT_CLI")
+    if env:
+        return env
+    found = shutil.which("rift-cli")
+    if found:
+        return found
+    for candidate in (
+        Path(__file__).resolve().parents[1] / "bin-local" / "rift-cli",
+        Path.home() / "workspace/repos/rift/bin-local/rift-cli",
+    ):
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
+    return ""
+
+
+RIFT_CLI = _find_rift_cli()
 DIRS = {"left", "right", "up", "down"}
 WORDNUM = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9}
 

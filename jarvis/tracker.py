@@ -9,8 +9,9 @@ Gestures (user's point of view; the camera faces the user, so user-right = image
   DISARM   fist held 0.7 s                        -> disarmed
   KILL     ~/.local/state/jarvis-wm/KILL (Ctrl+Opt+Cmd+K in JarvisCam, or jarvisctl --kill) blocks all
   armed:
+    pinch, drag left / right / up / down, release -> window move <dir> (rift `layout move-node`)
+    three-finger swipe left / right               -> window next / window prev (rift focus, else app switch)
     open-palm swipe left / right                  -> tab next / tab prev
-    pinch, drag right / left, release             -> window next / window prev (rift, else app switch)
     quick pinch + release in place                -> click (at the cursor)
     point (index only)                            -> cursor follows the fingertip (freezes while pinching)
     vee (index+middle) moving up / down           -> scroll
@@ -58,10 +59,27 @@ def pose_of(p) -> tuple[str, dict]:
         return "point", ext
     if ext["index"] and ext["middle"] and not ext["ring"] and not ext["pinky"]:
         return "vee", ext
+    if ext["index"] and ext["middle"] and ext["ring"] and not ext["pinky"]:
+        return "three", ext
     return "other", ext
 
 
+def desk_owner(now):
+    lease = actions.STATE / "desk.lease"
+    try:
+        if 0 <= now - lease.stat().st_mtime < 0.30:
+            owner = lease.read_text()
+            if len(owner) == 32 and all(c in "0123456789abcdef" for c in owner):
+                return owner
+    except OSError:
+        pass
+    return ""
+
+
 class Classifier:
+    desk = ""
+    captured = 0.0
+    wait_release = False
     def __init__(self, mirror: bool = True, live: bool = True):
         self.mirror = mirror          # user-right == image-left
         self.live = live
@@ -69,6 +87,7 @@ class Classifier:
         self.pose_since = 0.0
         self.pose_anchor = None
         self.trail: list[tuple[float, float]] = []
+        self.three_trail: list[tuple[float, float]] = []
         self.pinch = None
         self.last_fire = 0.0
         self.cursor = None
@@ -81,6 +100,7 @@ class Classifier:
         self.body = None             # pose landmarks (normalized), set by the tracker per frame
         self.finger = None
         self.last_cursor = None
+        self.arm_progress = 0.0      # 0..1 while holding raised open palm to arm
 
     def ux(self, x: float) -> float:
         return 1 - x if self.mirror else x
@@ -90,15 +110,20 @@ class Classifier:
             return None
         self.last_fire = at
         self.trail = []
+        self.three_trail = []
         rec = actions.dispatch(command, gesture=gesture, source=source, live=self.live, t_frame=t_frame)
         self.last_action = f"{time.strftime('%H:%M:%S')} {gesture} -> {command}: {rec.get('result')}"
         return rec
 
     def push(self, hands: list, at: float, source: str = "camera", t_frame: float | None = None):
         t_frame = t_frame or time.time()
+        self.captured = t_frame if source == "camera" else 0
+        self.desk = desk_owner(time.time()) if source == "camera" and self.live else ""
         if not hands:
-            self.pinch = None; self.trail = []; self.pose = ""; self.scroll_y = None
+            # Tracking loss is not a pinch release. Wait for a visible release.
+            self.pinch = None; self.trail = []; self.three_trail = []; self.pose = ""; self.scroll_y = None
             self.raw_last, self.raw_n = "", 0
+            self.arm_progress = 0.0
             return None
         # largest hand
         p = max(hands, key=lambda h: d(h[WRIST], h[MIDDLE_MCP]))
@@ -124,9 +149,14 @@ class Classifier:
         raised = True
         if self.body:
             raised = p[WRIST][1] < min(self.body[11][1], self.body[12][1])
+        if pose == "open" and still and raised and not is_armed and held >= 0:
+            self.arm_progress = min(1.0, max(0.0, held / 0.8))
+        else:
+            self.arm_progress = 0.0
         if pose == "open" and still and raised and held >= 0.8 and not is_armed:
             actions.arm()
             self.pose_since = at + 10   # don't re-trigger until the pose changes
+            self.arm_progress = 0.0
             self.last_action = f"{time.strftime('%H:%M:%S')} ARMED"
             actions.log({"src": source, "gesture": "open_hold", "command": "arm", "result": "armed" if actions.armed()[0] else "blocked (kill)"})
             return "arm"
@@ -136,11 +166,14 @@ class Classifier:
             self.last_action = f"{time.strftime('%H:%M:%S')} DISARMED"
             actions.log({"src": source, "gesture": "fist_hold", "command": "disarm", "result": "disarmed"})
             return "disarm"
-        if not is_armed:
-            self.pinch = None; self.trail = []
+        if self.desk or not is_armed or self.wait_release:
+            # A pinch begun in the desk must never end as a native click.
+            self.wait_release = pose == "pinch" or any(pose_of(h)[0] == "pinch" for h in hands)
+            self.cursor = self.scroll_y = self.finger = None
+            self.pinch = None; self.trail = []; self.three_trail = []
             return None
 
-        # pinch: drag -> window switch, tap -> click
+        # pinch: drag -> move window in rift (4-way), tap -> click
         if pose == "pinch":
             if not self.pinch:
                 self.pinch = {"x": self.ux(p[TIP["index"]][0]), "y": p[TIP["index"]][1], "at": at}
@@ -149,11 +182,26 @@ class Classifier:
             pz, self.pinch = self.pinch, None
             dx, dy = self.ux(p[TIP["index"]][0]) - pz["x"], p[TIP["index"]][1] - pz["y"]
             dur = at - pz["at"]
-            if abs(dx) > 1.3 * u and abs(dx) > abs(dy):
-                return self.fire(at, f"pinch_drag_{'right' if dx > 0 else 'left'}", f"window {'next' if dx > 0 else 'prev'}", source, t_frame)
+            if max(abs(dx), abs(dy)) > 1.3 * u:
+                if abs(dx) >= abs(dy):
+                    direction = "right" if dx > 0 else "left"
+                else:
+                    direction = "down" if dy > 0 else "up"
+                return self.fire(at, f"pinch_drag_{direction}", f"window move {direction}", source, t_frame)
             if max(abs(dx), abs(dy)) < 0.4 * u and 0.05 < dur < 0.6:
                 return self.fire(at, "pinch_tap", "click", source, t_frame, cooldown=0.35)
             return None
+
+        # three-finger swipe: user swipes left -> next window/app, right -> previous window/app
+        if pose == "three":
+            self.three_trail.append((at, self.ux(p[WRIST][0])))
+            self.three_trail = [s for s in self.three_trail if at - s[0] <= 0.45]
+            if len(self.three_trail) >= 3:
+                dx = self.three_trail[-1][1] - self.three_trail[0][1]
+                if abs(dx) > 1.8 * u:
+                    return self.fire(at, f"three_swipe_{'left' if dx < 0 else 'right'}", "window next" if dx < 0 else "window prev", source, t_frame)
+        else:
+            self.three_trail = []
 
         # open-palm swipe: user swipes left -> next tab, right -> previous tab
         if pose == "open":
@@ -363,9 +411,18 @@ class H(BaseHTTPRequestHandler):
             return self._send(404, {})
         ok, why = actions.armed()
         with TRK.lock:
+            pz = TRK.cls.pinch
+            owner = TRK.cls.desk if ok and not TRK.replaying else ""
             self._send(200, {"armed": ok, "state": why, "armed_left": round(actions.arm_left(), 1),
+                             "arm_progress": round(TRK.cls.arm_progress, 3),
+                             "pinch_origin": [round(pz["x"], 4), round(pz["y"], 4)] if pz else None,
+                             "hand_size": round(TRK.cls.size or 0.08, 4),
+                             "mirror": TRK.cls.mirror,
                              "kill": actions.jarvisctl.KILL.exists(), "pose": TRK.cls.pose, "fps": round(TRK.fps, 1),
-                             "camera": TRK.cam_state, "frames": TRK.frames, "hands": [[[round(v, 4) for v in pt[:2]] for pt in h] for h in TRK.hands],
+                             "camera": TRK.cam_state, "frames": TRK.frames,
+                             "desk": owner, "captured": TRK.cls.captured,
+                             "points": TRK.hands if owner else [],
+                             "hands": [] if owner else [[[round(v, 4) for v in pt[:2]] for pt in h] for h in TRK.hands],
                              "last_action": TRK.cls.last_action, "live": TRK.live, "via": TRK.via,
                              "body_seen": TRK.body is not None})
 
