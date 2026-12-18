@@ -64,7 +64,22 @@ def pose_of(p) -> tuple[str, dict]:
     return "other", ext
 
 
+def desk_owner(now):
+    lease = actions.STATE / "desk.lease"
+    try:
+        if 0 <= now - lease.stat().st_mtime < 0.30:
+            owner = lease.read_text()
+            if len(owner) == 32 and all(c in "0123456789abcdef" for c in owner):
+                return owner
+    except OSError:
+        pass
+    return ""
+
+
 class Classifier:
+    desk = ""
+    captured = 0.0
+    wait_release = False
     def __init__(self, mirror: bool = True, live: bool = True):
         self.mirror = mirror          # user-right == image-left
         self.live = live
@@ -102,7 +117,10 @@ class Classifier:
 
     def push(self, hands: list, at: float, source: str = "camera", t_frame: float | None = None):
         t_frame = t_frame or time.time()
+        self.captured = t_frame if source == "camera" else 0
+        self.desk = desk_owner(time.time()) if source == "camera" and self.live else ""
         if not hands:
+            # Tracking loss is not a pinch release. Wait for a visible release.
             self.pinch = None; self.trail = []; self.three_trail = []; self.pose = ""; self.scroll_y = None
             self.raw_last, self.raw_n = "", 0
             self.arm_progress = 0.0
@@ -148,7 +166,10 @@ class Classifier:
             self.last_action = f"{time.strftime('%H:%M:%S')} DISARMED"
             actions.log({"src": source, "gesture": "fist_hold", "command": "disarm", "result": "disarmed"})
             return "disarm"
-        if not is_armed:
+        if self.desk or not is_armed or self.wait_release:
+            # A pinch begun in the desk must never end as a native click.
+            self.wait_release = pose == "pinch" or any(pose_of(h)[0] == "pinch" for h in hands)
+            self.cursor = self.scroll_y = self.finger = None
             self.pinch = None; self.trail = []; self.three_trail = []
             return None
 
@@ -391,13 +412,17 @@ class H(BaseHTTPRequestHandler):
         ok, why = actions.armed()
         with TRK.lock:
             pz = TRK.cls.pinch
+            owner = TRK.cls.desk if ok and not TRK.replaying else ""
             self._send(200, {"armed": ok, "state": why, "armed_left": round(actions.arm_left(), 1),
                              "arm_progress": round(TRK.cls.arm_progress, 3),
                              "pinch_origin": [round(pz["x"], 4), round(pz["y"], 4)] if pz else None,
                              "hand_size": round(TRK.cls.size or 0.08, 4),
                              "mirror": TRK.cls.mirror,
                              "kill": actions.jarvisctl.KILL.exists(), "pose": TRK.cls.pose, "fps": round(TRK.fps, 1),
-                             "camera": TRK.cam_state, "frames": TRK.frames, "hands": [[[round(v, 4) for v in pt[:2]] for pt in h] for h in TRK.hands],
+                             "camera": TRK.cam_state, "frames": TRK.frames,
+                             "desk": owner, "captured": TRK.cls.captured,
+                             "points": TRK.hands if owner else [],
+                             "hands": [] if owner else [[[round(v, 4) for v in pt[:2]] for pt in h] for h in TRK.hands],
                              "last_action": TRK.cls.last_action, "live": TRK.live, "via": TRK.via,
                              "body_seen": TRK.body is not None})
 
